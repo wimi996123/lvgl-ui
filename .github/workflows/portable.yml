@@ -1,0 +1,224 @@
+name: portable
+
+# Cross-platform CI for the lvgl-ui skill.
+#
+# The skill itself is only Python/CMake; the real virtual-screen integration
+# needs a separate VirtualTouchScreen checkout. That checkout is supplied by
+# repository variables, never hard-coded:
+#   vars.VSCREEN_REPOSITORY  e.g. owner/VirtualTouchScreen
+#   vars.VSCREEN_REF         commit SHA, tag or branch to pin
+# When either variable is missing, the external checkout, LVGL download and
+# capture are skipped with an explicit notice; the skill entry point is still
+# smoke-checked. No display/Tk is needed (capture runs headless, without
+# --window).
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  portable:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            shell: bash
+            prep_shell: bash
+          - os: windows-latest
+            shell: 'msys2 {0}'
+            prep_shell: pwsh
+          - os: macos-latest
+            shell: bash
+            prep_shell: bash
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      PYTHONUTF8: '1'
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      # Capture the absolute interpreter path before the MSYS2 shell is set up,
+      # so the same $PYTHON_EXE works from bash and from msys2 bash.
+      - name: Locate the Python 3.11 interpreter
+        shell: bash
+        run: |
+          python --version
+          python -c "import sys; print('PYTHON_EXE=' + sys.executable)" >> "$GITHUB_ENV"
+
+      # Always runnable: validates the Python entry point imports and parses.
+      - name: Check the skill entry point
+        shell: bash
+        run: |
+          "$PYTHON_EXE" scripts/capture.py --help
+          test -f scripts/lvgl.cmake
+
+      # ------------------------------------------------------------------
+      # External VirtualTouchScreen integration (opt-in via repo variables)
+      # ------------------------------------------------------------------
+      - name: Check out VirtualTouchScreen for integration
+        if: vars.VSCREEN_REPOSITORY != '' && vars.VSCREEN_REF != ''
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.VSCREEN_REPOSITORY }}
+          ref: ${{ vars.VSCREEN_REF }}
+          path: vendor/VirtualTouchScreen
+          persist-credentials: false
+
+      - name: 'Notice: external integration skipped'
+        if: vars.VSCREEN_REPOSITORY == '' || vars.VSCREEN_REF == ''
+        shell: bash
+        run: |
+          echo "::notice title=VirtualTouchScreen integration skipped::Set repository variables VSCREEN_REPOSITORY and VSCREEN_REF to run the checkout, LVGL preparation and fan capture."
+          {
+            echo "### VirtualTouchScreen integration skipped"
+            echo ""
+            echo "No external repository is hard-coded. Set both repository variables \`VSCREEN_REPOSITORY\` and \`VSCREEN_REF\` to enable the external checkout, LVGL preparation and the fan capture check."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Install Ninja (Linux)
+        if: runner.os == 'Linux' && vars.VSCREEN_REPOSITORY != '' && vars.VSCREEN_REF != ''
+        shell: bash
+        run: |
+          if ! command -v ninja >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ninja-build
+          fi
+
+      - name: Install Ninja (macOS)
+        if: runner.os == 'macOS' && vars.VSCREEN_REPOSITORY != '' && vars.VSCREEN_REF != ''
+        shell: bash
+        run: |
+          if ! command -v ninja >/dev/null 2>&1; then
+            brew install ninja
+          fi
+
+      # Windows runners do not ship a MinGW-w64 toolchain on PATH. Install it
+      # (with CMake and Ninja) inside MSYS2 and run the build steps from the
+      # msys2 shell so gcc/g++ are always the MinGW-w64 ones, never MSVC or a
+      # wrapper script.
+      - name: Install MinGW-w64 GCC, CMake and Ninja (Windows)
+        if: runner.os == 'Windows' && vars.VSCREEN_REPOSITORY != '' && vars.VSCREEN_REF != ''
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-ninja
+
+      - name: Verify toolchain
+        if: vars.VSCREEN_REPOSITORY != '' && vars.VSCREEN_REF != ''
+        shell: ${{ matrix.shell }}
+        run: |
+          echo "runner=$RUNNER_OS shell=$0"
+          cmake --version
+          ninja --version
+          gcc --version
+          g++ --version
+          "$PYTHON_EXE" --version
+          echo "gcc target: $(gcc -dumpmachine)"
+          echo "g++ target: $(g++ -dumpmachine)"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            case "$(gcc -dumpmachine)" in
+              *mingw32*) ;;
+              *) echo "::error::Windows configure found a non-MinGW gcc"; exit 1 ;;
+            esac
+            case "$(g++ -dumpmachine)" in
+              *mingw32*) ;;
+              *) echo "::error::Windows configure found a non-MinGW g++"; exit 1 ;;
+            esac
+          fi
+
+      # Fetches and SHA-256 verifies the pinned LVGL snapshot (~117 MiB) into
+      # build/deps. Uses pwsh on Windows and curl elsewhere; both are present
+      # on the GitHub-hosted runners.
+      - name: Prepare pinned LVGL snapshot
+        if: vars.VSCREEN_REPOSITORY != '' && vars.VSCREEN_REF != ''
+        shell: ${{ matrix.prep_shell }}
+        run: cmake -P scripts/lvgl.cmake
+
+      - name: Capture the fan example through VirtualTouchScreen
+        if: vars.VSCREEN_REPOSITORY != '' && vars.VSCREEN_REF != ''
+        shell: ${{ matrix.shell }}
+        run: |
+          "$PYTHON_EXE" scripts/capture.py \
+            --vscreen vendor/VirtualTouchScreen \
+            --ui examples/fan \
+            --width 480 \
+            --height 272 \
+            --action 'shot before' \
+            --action 'tap 240,136' \
+            --output build/fan.png
+
+      # The macro above writes build/fan-before.png before the tap and
+      # build/fan.png after it. Both must be real 480x272 RGB PNGs and their
+      # decoded pixels must differ, otherwise the touch never reached LVGL.
+      - name: Verify the tap changed the rendered PNG
+        if: vars.VSCREEN_REPOSITORY != '' && vars.VSCREEN_REF != ''
+        shell: ${{ matrix.shell }}
+        run: |
+          "$PYTHON_EXE" - <<'PY'
+          import hashlib
+          import struct
+          import zlib
+          from pathlib import Path
+
+          def load_png(path):
+              data = Path(path).read_bytes()
+              if data[:8] != b"\x89PNG\r\n\x1a\n":
+                  raise SystemExit(f"{path}: not a PNG")
+              pos, idat, ihdr = 8, bytearray(), None
+              while pos < len(data):
+                  length = struct.unpack(">I", data[pos:pos + 4])[0]
+                  kind = data[pos + 4:pos + 8]
+                  body = data[pos + 8:pos + 8 + length]
+                  pos += 12 + length
+                  if kind == b"IHDR":
+                      ihdr = struct.unpack(">IIBB", body[:10])
+                  elif kind == b"IDAT":
+                      idat += body
+              if ihdr != (480, 272, 8, 2):
+                  raise SystemExit(f"{path}: unexpected IHDR {ihdr!r}")
+              return hashlib.sha256(data).hexdigest(), zlib.decompress(bytes(idat))
+
+          before_sha, before_px = load_png("build/fan-before.png")
+          after_sha, after_px = load_png("build/fan.png")
+          if len(before_px) != len(after_px) or before_px == after_px:
+              raise SystemExit("fan-before.png and fan.png decode to identical pixels")
+          changed = sum(1 for a, b in zip(before_px, after_px) if a != b)
+          print(f"fan-before.png sha256={before_sha}")
+          print(f"fan.png        sha256={after_sha}")
+          print(f"changed decoded bytes: {changed}")
+          print("OK: 480x272 RGB PNGs differ after 'tap 240,136'")
+          PY
+
+      - name: Upload fan capture PNGs
+        if: always() && vars.VSCREEN_REPOSITORY != '' && vars.VSCREEN_REF != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: fan-capture-${{ matrix.os }}
+          path: |
+            build/fan.png
+            build/fan-before.png
+          if-no-files-found: ignore
+          retention-days: 7

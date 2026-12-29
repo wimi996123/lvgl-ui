@@ -1,0 +1,18 @@
+/**
+ * @file lv_conf.h
+ * @brief ESP32 固件和 Windows 预览共用的 LVGL 配置。
+ */
+#ifndef LV_CONF_H
+#define LV_CONF_H
+
+#define LV_COLOR_FORMAT_DEFAULT LV_COLOR_FORMAT_RGB565
+#define LV_USE_STDLIB_MALLOC LV_STDLIB_CLIB
+#define LV_USE_STDLIB_STRING LV_STDLIB_CLIB
+#define LV_USE_STDLIB_SPRINTF LV_STDLIB_CLIB
+#define LV_USE_OS LV_OS_NONE
+#define LV_DRAW_BUF_STRIDE_ALIGN 1
+#define LV_FONT_MONTSERRAT_24 1
+#define LV_USE_OBJ_NAME 1
+#define LV_USE_TRANSLATION 1
+
+#endif

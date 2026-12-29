@@ -1,0 +1,8 @@
+/build/
+/vendor/VirtualTouchScreen/
+__pycache__/
+*.pyc
+.DS_Store
+/runtime/*.zip
+*.exe
+*.dll
