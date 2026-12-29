@@ -35,13 +35,13 @@ jobs:
         include:
           - os: ubuntu-latest
             shell: bash
-            prep_shell: bash
           - os: windows-latest
             shell: 'msys2 {0}'
-            prep_shell: pwsh
           - os: macos-latest
             shell: bash
-            prep_shell: bash
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
     env:
       PYTHONDONTWRITEBYTECODE: '1'
       PYTHONUTF8: '1'
@@ -128,7 +128,6 @@ jobs:
 
       - name: Verify toolchain
         if: vars.VSCREEN_REPOSITORY != '' && vars.VSCREEN_REF != ''
-        shell: ${{ matrix.shell }}
         run: |
           echo "runner=$RUNNER_OS shell=$0"
           cmake --version
@@ -154,12 +153,11 @@ jobs:
       # on the GitHub-hosted runners.
       - name: Prepare pinned LVGL snapshot
         if: vars.VSCREEN_REPOSITORY != '' && vars.VSCREEN_REF != ''
-        shell: ${{ matrix.prep_shell }}
+        shell: bash
         run: cmake -P scripts/lvgl.cmake
 
       - name: Capture the fan example through VirtualTouchScreen
         if: vars.VSCREEN_REPOSITORY != '' && vars.VSCREEN_REF != ''
-        shell: ${{ matrix.shell }}
         run: |
           "$PYTHON_EXE" scripts/capture.py \
             --vscreen vendor/VirtualTouchScreen \
@@ -175,7 +173,6 @@ jobs:
       # decoded pixels must differ, otherwise the touch never reached LVGL.
       - name: Verify the tap changed the rendered PNG
         if: vars.VSCREEN_REPOSITORY != '' && vars.VSCREEN_REF != ''
-        shell: ${{ matrix.shell }}
         run: |
           "$PYTHON_EXE" - <<'PY'
           import hashlib
